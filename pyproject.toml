@@ -1,0 +1,48 @@
+[project]
+name = "mnez"
+version = "0.1.0"
+description = "Helpers that make MNE-Python easier to use: annotations, preprocessing, the Qt browser and physiological events"
+readme = "README.md"
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Johannes Herforth", email = "johannes@herforth.net" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "defusedxml>=0.7",
+    "matplotlib>=3.9",
+    "mne>=1.8",
+    # Make sure that we don't break when mne-qt-browser updates
+    "mne-qt-browser>=0.7,<0.8",
+    "neurokit2>=0.3",
+    "numpy>=2.1",
+    "pandas>=3.1.2",
+    "pooch>=1.5",
+    "psutil>=7.2.2",
+    # Not sure why, but mne seems to reject these versions
+    "pyside6!=6.7.0,!=6.8.0,!=6.8.0.1,!=6.9.1",
+    "scikit-learn>=1.10.0",
+    "scipy>=1.14",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.10,<0.14.0"]
+build-backend = "uv_build"
+
+[project.optional-dependencies]
+dev = ["pytest>=9.2.0", "ruff>=0.17"]
+
+[dependency-groups]
+dev = ["pytest>=9.2.0", "ruff>=0.17"]
+
+[tool.ruff.lint]
+ignore = ["C408"]
+
+[tool.pytest.ini_options]
+filterwarnings = [
+    # mne-qt-browser ignores this too. It is seemingly always a warning when closing.
+    "ignore:.*Failed to disconnect:RuntimeWarning",
+    # The test is basically not convergable. Just ignore it.
+    "ignore:FastICA did not converge:sklearn.exceptions.ConvergenceWarning",
+]
