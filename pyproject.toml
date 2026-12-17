@@ -34,10 +34,18 @@ requires = ["uv_build>=0.13.10,<0.14.0"]
 build-backend = "uv_build"
 
 [project.optional-dependencies]
-dev = ["pytest>=9.2.0", "ruff>=0.17"]
+dev = [
+    "pyrefly>=1.5.3",
+    "pytest>=9.2.0",
+    "ruff>=0.17",
+]
 
 [dependency-groups]
-dev = ["pytest>=9.2.0", "ruff>=0.17"]
+dev = [
+    "pyrefly>=1.5.3",
+    "pytest>=9.2.0",
+    "ruff>=0.17",
+]
 
 [tool.ruff.lint]
 ignore = ["C408"]
@@ -49,3 +57,6 @@ filterwarnings = [
     # The test is basically not convergable. Just ignore it.
     "ignore:FastICA did not converge:sklearn.exceptions.ConvergenceWarning",
 ]
+
+[tool.pyrefly]
+project-includes = ["src", "tests"]
