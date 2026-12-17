@@ -1,10 +1,12 @@
 """Annotations: mark parts of a recording from its triggers, and turn events into annotations and back."""
 
+from typing import Literal, overload
+
 import mne
 import numpy as np
 
 
-def annotate_spans(raw, name, start, stop, within=None):
+def annotate_spans(raw, name, start, stop, within=None, count=None):
     """Mark the parts of a recording between two triggers, e.g., every rest block.
 
     Each span runs from a ``start`` trigger to the next ``stop`` trigger and is added to
@@ -15,7 +17,9 @@ def annotate_spans(raw, name, start, stop, within=None):
     Trigger names are matched loosely: spaces and anything before a "/" are ignored, so "S1" finds
     "Stimulus/S  1". ``start`` and ``stop`` can also be lists, paired in order. ``within`` only
     looks inside spans you marked before, e.g., ``within="experiment"``, for triggers that are
-    reused elsewhere. A start without a stop after it is skipped with a warning.
+    reused elsewhere. ``count`` keeps only the first spans, or the last ones if negative, e.g.,
+    ``count=1`` or ``count=-1`` if a block was restarted. A start without a stop after it is
+    skipped with a warning.
 
     Changes ``raw`` in place and returns it.
     """
@@ -57,8 +61,16 @@ def annotate_spans(raw, name, start, stop, within=None):
             mne.utils.warn(
                 f"Skipped {len(unclosed)} {first} with no {last} after them, the first at {unclosed[0]:.1f} s"
             )
-    spans = mne.Annotations(onsets, durations, name, orig_time=annotations.orig_time)
-    return raw.set_annotations(annotations + spans)
+    order = np.argsort(onsets)
+    if count is not None:
+        order = order[:count] if count > 0 else order[count:]
+    spans = mne.Annotations(
+        np.array(onsets)[order],
+        np.array(durations)[order],
+        name,
+        orig_time=annotations.orig_time,
+    )
+    return add_annotations(raw, spans)
 
 
 def get_spans(raw, descriptions):
@@ -75,6 +87,66 @@ def get_spans(raw, descriptions):
         np.column_stack([onset, onset + duration]) * raw.info["sfreq"]
     ).astype(int)
     return spans[np.argsort(spans[:, 0])]
+
+
+@overload
+def crop_spans(
+    raw, descriptions, pad=0.0, concatenate: Literal[False] = False
+) -> list[mne.io.RawArray]: ...
+@overload
+def crop_spans(
+    raw, descriptions, pad=0.0, *, concatenate: Literal[True]
+) -> mne.io.BaseRaw: ...
+def crop_spans(raw, descriptions, pad=0.0, concatenate=False):
+    """Each part of a recording annotated as ``descriptions`` as its own recording, e.g.,
+    ``crop_spans(raw, ["rest"], pad=16.5)``. ``pad`` keeps that many seconds on both sides, e.g.,
+    so a filter has room; ``crop_spans(piece, ["rest"])`` cuts it back afterwards. With
+    ``concatenate``, the parts are joined into one recording.
+    """
+    sfreq = raw.info["sfreq"]
+    pad = round(pad * sfreq)
+    spans = np.clip(
+        get_spans(raw, descriptions) + [-pad, pad], raw.first_samp, raw.last_samp + 1
+    )
+    if not concatenate:
+        pieces = []
+        for first, last in spans:
+            data = raw.get_data(
+                start=first - raw.first_samp, stop=last - raw.first_samp
+            )
+            piece = mne.io.RawArray(data, raw.info, first_samp=first, verbose=False)
+            annotations = raw.annotations.copy()
+            if annotations.orig_time is None:
+                annotations.onset -= first / sfreq
+            pieces.append(piece.set_annotations(annotations, emit_warning=False))
+        return pieces
+    ends = np.cumsum(spans[:, 1] - spans[:, 0])
+    data = np.empty((raw.info["nchan"], ends[-1]))
+    annotations = mne.Annotations([], [], [], orig_time=raw.annotations.orig_time)
+    for (first, last), stop in zip(spans, ends):
+        start = stop - (last - first)
+        data[:, start:stop] = raw.get_data(
+            start=first - raw.first_samp, stop=last - raw.first_samp
+        )
+        piece = raw.annotations.copy().crop(
+            first / sfreq, last / sfreq, use_orig_time=False
+        )
+        piece.onset += (spans[0, 0] + start - first) / sfreq
+        annotations += piece
+    joined = mne.io.RawArray(data, raw.info, first_samp=spans[0, 0], verbose=False)
+    if annotations.orig_time is None:
+        annotations.onset -= joined.first_time
+    joined.set_annotations(annotations)
+    edges = (spans[0, 0] + ends[:-1]) / sfreq
+    joined.annotations.append(
+        np.repeat(edges, 2), 0, ["BAD boundary", "EDGE boundary"] * len(edges)
+    )
+    return joined
+
+
+def add_annotations(raw, annotations):
+    """Add ``annotations`` to those of ``raw``. Changes ``raw`` in place and returns it."""
+    return raw.set_annotations(raw.annotations + annotations)
 
 
 def add_events(raw, events):
