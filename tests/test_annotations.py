@@ -63,6 +63,8 @@ def test_annotate_spans():
     )
     np.testing.assert_allclose(_spans(raw, "rest"), [[2, 10]])
     np.testing.assert_allclose(_spans(raw, "task"), [[31, 5], [40, 5]])
+    annotate_spans(raw, "rest", start="S 99", stop="S 98")
+    np.testing.assert_allclose(_spans(raw, "rest"), [[2, 10]])
     for count, expected in [(1, [[31, 5]]), (-1, [[40, 5]])]:
         annotate_spans(
             raw,
@@ -80,6 +82,14 @@ def test_annotate_spans_reused_start():
     with pytest.warns(RuntimeWarning, match="Skipped 1 S5 with no S11"):
         annotate_spans(raw, "experiment", start="S5", stop="S11")
     np.testing.assert_allclose(_spans(raw, "experiment"), [[1, 19]])
+
+
+def test_annotate_spans_min_duration():
+    raw = _recording([(1, 1), (3, 2), (10, 1), (40, 2), (50, 1), (52, 2)])
+    annotate_spans(raw, "rest", start="S1", stop="S2", min_duration=10, count=1)
+    np.testing.assert_allclose(_spans(raw, "rest"), [[10, 30]])
+    with pytest.raises(ValueError, match="at least 60 s"):
+        annotate_spans(raw, "long", start="S1", stop="S2", min_duration=60)
 
 
 @pytest.mark.parametrize(

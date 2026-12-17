@@ -6,7 +6,7 @@ import mne
 import numpy as np
 
 
-def annotate_spans(raw, name, start, stop, within=None, count=None):
+def annotate_spans(raw, name, start, stop, within=None, min_duration=None, count=None):
     """Mark the parts of a recording between two triggers, e.g., every rest block.
 
     Each span runs from a ``start`` trigger to the next ``stop`` trigger and is added to
@@ -17,13 +17,17 @@ def annotate_spans(raw, name, start, stop, within=None, count=None):
     Trigger names are matched loosely: spaces and anything before a "/" are ignored, so "S1" finds
     "Stimulus/S  1". ``start`` and ``stop`` can also be lists, paired in order. ``within`` only
     looks inside spans you marked before, e.g., ``within="experiment"``, for triggers that are
-    reused elsewhere. ``count`` keeps only the first spans, or the last ones if negative, e.g.,
+    reused elsewhere. ``min_duration`` drops spans shorter than this many seconds, e.g., false
+    starts. ``count`` then keeps only the first spans, or the last ones if negative, e.g.,
     ``count=1`` or ``count=-1`` if a block was restarted. A start without a stop after it is
-    skipped with a warning.
+    skipped with a warning. If ``raw`` already has ``name``, nothing is added.
 
     Changes ``raw`` in place and returns it.
     """
     annotations = raw.annotations
+    if name in annotations.description:
+        mne.utils.logger.info(f"raw already has {name!r}, not annotated again")
+        return raw
     if within is None:
         outer = [(-np.inf, np.inf)]
     else:
@@ -61,12 +65,22 @@ def annotate_spans(raw, name, start, stop, within=None, count=None):
             mne.utils.warn(
                 f"Skipped {len(unclosed)} {first} with no {last} after them, the first at {unclosed[0]:.1f} s"
             )
+    onsets, durations = np.array(onsets), np.array(durations)
+    if min_duration is not None:
+        short = durations < min_duration
+        for onset, duration in zip(onsets[short], durations[short]):
+            mne.utils.logger.info(
+                f"Dropped {name!r} at {onset:.1f} s, only {duration:.1f} s long"
+            )
+        if short.all():
+            raise ValueError(f"No {name!r} span is at least {min_duration} s long")
+        onsets, durations = onsets[~short], durations[~short]
     order = np.argsort(onsets)
     if count is not None:
         order = order[:count] if count > 0 else order[count:]
     spans = mne.Annotations(
-        np.array(onsets)[order],
-        np.array(durations)[order],
+        onsets[order],
+        durations[order],
         name,
         orig_time=annotations.orig_time,
     )
@@ -75,9 +89,10 @@ def annotate_spans(raw, name, start, stop, within=None, count=None):
 
 def get_spans(raw, descriptions):
     """Start and stop samples of the annotations called ``descriptions``, e.g.,
-    ``get_spans(raw, ["rest", "task"])``, sorted by start.
+    ``get_spans(raw, ["rest", "task"])`` or ``get_spans(raw, "rest")``, sorted by start.
     """
     annotations = raw.annotations
+    descriptions = np.atleast_1d(descriptions)
     missing = set(descriptions) - set(annotations.description)
     if missing:
         raise ValueError(f"raw has no annotation {sorted(missing)}")
