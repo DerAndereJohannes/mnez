@@ -123,44 +123,46 @@ def test_find_ica_components(raw, physio):
     )
 
 
-def test_review_conditions(physio, raw, tmp_path, monkeypatch):
+EVENTS = ["R", "R?", "P", "P?", "blink", "saccade"]
+
+
+@pytest.fixture
+def browse(monkeypatch):
+    seen = {}
+
+    def fake(shown, **kwargs):
+        enabled = (mnez.browser.flags.is_enabled(), mnez.browser.drag.is_enabled())
+        seen.update(kwargs, raw=shown.copy(), enabled=enabled)
+        shown.annotations.delete(np.flatnonzero(seen["delete"](shown)))
+
+    monkeypatch.setattr(mnez.browser, "browse", fake)
+    yield seen
+    mnez.browser.disable()
+
+
+def test_review_conditions(physio, raw, tmp_path, browse):
     reviewed = mnez.physio.read_physio(_saved(physio, tmp_path))
     marked = raw.copy()
-    marked.annotations.append(raw.first_time + 20, 15, "rest")
-    shown = {}
-
-    def delete_all(shown_raw, start, **kwargs):
-        shown.update(
-            start=start,
-            outside=shown_raw.annotations[
-                shown_raw.annotations.description == "outside"
-            ],
-            enabled=(mnez.browser.flags.is_enabled(), mnez.browser.drag.is_enabled()),
-        )
-        shown_raw.annotations.delete(
-            np.isin(
-                shown_raw.annotations.description,
-                ["R", "R?", "P", "P?", "blink", "saccade"],
-            )
-        )
-
-    monkeypatch.setattr(mnez.browser, "browse", delete_all)
+    marked.annotations.append(
+        np.array([20, 22]) + raw.first_time, [15, 0.001], ["rest", "Stimulus/S  7"]
+    )
+    browse["delete"] = lambda shown: np.isin(shown.annotations.description, EVENTS)
     mnez.browser.drag.enable()
     reviewed.review(marked, conditions=["rest"])
-    assert shown["enabled"] == (True, True)
+    assert browse["enabled"] == (True, True)
     assert not mnez.browser.flags.is_enabled() and mnez.browser.drag.is_enabled()
-    mnez.browser.disable()
-    assert shown["start"] == pytest.approx(20, abs=0.01) and len(shown["outside"]) == 2
+    assert browse["start"] == pytest.approx(20, abs=0.01)
+    shown = browse["raw"].annotations
+    assert list(shown.description).count("outside") == 2
+    assert set(shown.description) <= {"rest", "outside", *EVENTS}
+    onsets = shown.onset[np.isin(shown.description, EVENTS)] - raw.first_time
+    assert len(onsets) and ((onsets >= 20) & (onsets <= 35)).all()
     rest = (np.array([20, 35]) * raw.info["sfreq"]).astype(int) + raw.first_samp
-    outside = lambda samples: (samples < rest[0]) | (samples > rest[1])
-    for name in ("r_peaks_", "p_peaks_"):
+    for name in ("r_peaks_", "p_peaks_", "blinks_", "saccades_"):
         before = getattr(physio, name)
-        np.testing.assert_array_equal(getattr(reviewed, name), before[outside(before)])
-    for name in ("blinks_", "saccades_"):
-        before = getattr(physio, name)
-        np.testing.assert_array_equal(
-            getattr(reviewed, name), before[outside(before[:, 0])]
-        )
+        starts = before if before.ndim == 1 else before[:, 0]
+        kept = before[(starts < rest[0]) | (starts > rest[1])]
+        np.testing.assert_array_equal(getattr(reviewed, name), kept)
     with pytest.raises(ValueError, match="no annotation"):
         reviewed.review(marked, conditions=["task"])
 
@@ -168,3 +170,24 @@ def test_review_conditions(physio, raw, tmp_path, monkeypatch):
 def test_review_needs_the_fitted_recording(physio, raw):
     with pytest.raises(ValueError, match="resampled or cropped"):
         physio.review(raw.copy().crop(10, 30))
+
+
+def test_review_kinds(physio, raw, tmp_path, browse):
+    reviewed = mnez.physio.read_physio(_saved(physio, tmp_path))
+    ecg = physio.channels_["ecg"]
+    browse["delete"] = lambda shown: (
+        np.isin(shown.annotations.description, ["R", "R?"])
+        & (shown.annotations.onset - shown.first_time < 10)
+    )
+    reviewed.review(raw, "ecg")
+    shown = browse["raw"]
+    assert set(shown.annotations.description) <= {"R", "R?"}
+    assert browse["first"] == [ecg]
+    assert [shown.ch_names[k] for k in browse["order"]] == [ecg]
+    reviewed.review(raw, "ecg", detection_signals=True)
+    shown = browse["raw"]
+    assert [shown.ch_names[k] for k in browse["order"]] == [ecg, f"{ecg} cleaned"]
+    early = (physio.r_peaks_ - raw.first_samp) / raw.info["sfreq"] < 10
+    np.testing.assert_array_equal(reviewed.r_peaks_, physio.r_peaks_[~early])
+    for name in ("p_peaks_", "blinks_", "saccades_"):
+        np.testing.assert_array_equal(getattr(reviewed, name), getattr(physio, name))

@@ -398,41 +398,59 @@ class PhysioSignals:
             )
         return marks
 
-    def _shown(self, raw, detection_signals=False):
+    def _shown(
+        self, raw, kinds=None, conditions=None, spans=None, detection_signals=False
+    ):
+        kinds = kinds or self._kinds() + self._spans()
         quality = self.quality()
         events = {}
         for kind in self._kinds():
+            if kind not in kinds:
+                continue
             q = quality[kind]
+            peaks = self._peaks(kind)
             events[LABELS[kind]] = (
-                self._peaks(kind),
+                peaks[_within(peaks, spans)],
                 np.concatenate(
                     [q["flagged"], q.get("no_pulse", []), q.get("no_r", [])]
                 ),
             )
         eyes = {name: self.channels_[name] for name in ("veog", "heog")}
         shown = _channels.add_proxies(raw.copy(), eyes)
+        if conditions is not None:
+            keep = np.isin(shown.annotations.description, conditions)
+            shown.set_annotations(shown.annotations[keep])
+        if detection_signals and self.channels_["ecg"] is not None and "ecg" in kinds:
+            _, cleaned, inverted = _ecg.prepare(raw, self.channels_["ecg"])
+            name = f"{_channels.label(self.channels_['ecg'])} cleaned"
+            shown = _channels.add_signals(
+                shown, {name: -cleaned if inverted else cleaned}, "ecg"
+            )
         if detection_signals:
             views = {}
             for name, spec in eyes.items():
-                if spec is not None:
+                if spec is not None and name in kinds:
                     view, suffix = _eog.detection_view(
                         _channels.data(raw, spec), self.sfreq_, name
                     )
                     views[f"{_channels.proxy_label(name, spec)} {suffix}"] = view
             shown = _channels.add_signals(shown, views)
         annotations.add_events(shown, events)
-        return annotations.add_spans(
-            shown,
-            {SPANS[eye]: getattr(self, f"{SPANS[eye]}s_") for eye in self._spans()},
-        )
+        eye_spans = {}
+        for eye in self._spans():
+            if eye in kinds:
+                found = getattr(self, f"{SPANS[eye]}s_")
+                eye_spans[SPANS[eye]] = found[_within(found[:, 0], spans)]
+        return annotations.add_spans(shown, eye_spans)
 
     def review(
         self,
         raw,
+        kinds=None,
+        conditions=None,
         start=None,
         duration=5.0,
         detection_signals=False,
-        conditions=None,
         **kwargs,
     ):
         """Open the recording in the browser to check and fix the events.
@@ -444,8 +462,10 @@ class PhysioSignals:
         peak.
 
         ``raw`` must be the recording you fitted. ``conditions`` shows only parts of it, e.g.,
-        ``["rest", "task"]``: the rest is shaded as "outside" and left as it was. ``detection_signals=True``
-        adds the filtered eye signals the detectors look at. Other options go to ``raw.plot``.
+        ``["rest", "task"]``: only their events are shown, the rest is shaded as "outside" and left
+        as it was, and other annotations, e.g., triggers, are hidden. ``kinds`` shows and changes only
+        some events and their channels, e.g., ``"ecg"`` for the ECG and its R peaks alone. ``detection_signals=True``
+        adds the signals the detectors look at: the cleaned ECG and the filtered eye signals. Other options go to ``raw.plot``.
         """
         if raw.info["sfreq"] != self.sfreq_ or raw.first_samp != self.first_samp_:
             raise ValueError(
@@ -453,7 +473,8 @@ class PhysioSignals:
                 "use conditions=... to look at parts of it"
             )
         spans = None if conditions is None else annotations.get_spans(raw, conditions)
-        shown = self._shown(raw, detection_signals)
+        chosen = selected(kinds, self._kinds() + self._spans())
+        shown = self._shown(raw, chosen, conditions, spans, detection_signals)
         if spans is not None:
             outside = np.column_stack(
                 [np.r_[raw.first_samp, spans[:, 1]], np.r_[spans[:, 0], raw.last_samp]]
@@ -464,21 +485,25 @@ class PhysioSignals:
             start = (
                 (spans[0, 0] - raw.first_samp) / self.sfreq_ if start is None else start
             )
-        first = [
-            self.channels_[name]
-            for name in ("ecg", "ppg")
-            if self.channels_[name] is not None
-        ]
-        for name in ("veog", "heog"):
-            if self.channels_[name] is not None:
-                label = _channels.proxy_label(name, self.channels_[name])
+        first = []
+        for name in ("ecg", "ppg", "veog", "heog"):
+            spec = self.channels_[name]
+            if spec is not None and name in chosen:
+                label = (
+                    _channels.label(spec)
+                    if name in ("ecg", "ppg")
+                    else _channels.proxy_label(name, spec)
+                )
                 first += [label] + [
-                    ch
-                    for ch in shown.ch_names
-                    if ch.startswith(f"{label} ") and ch != label
+                    ch for ch in shown.ch_names if ch.startswith(f"{label} ")
                 ]
+        if kinds is not None:
+            kwargs.setdefault("order", [shown.ch_names.index(name) for name in first])
+            kwargs.setdefault("n_channels", len(first))
         before = {
-            kind: annotations.read_flags(shown, LABELS[kind]) for kind in self._kinds()
+            kind: annotations.read_flags(shown, LABELS[kind])
+            for kind in self._kinds()
+            if kind in chosen
         }
         was_enabled = [feature.is_enabled() for feature in browser.FEATURES]
         browser.enable()
@@ -495,13 +520,13 @@ class PhysioSignals:
             for feature, enabled in zip(browser.FEATURES, was_enabled):
                 if not enabled:
                     feature.disable()
-        for kind in self._kinds():
+        for kind, shown_before in before.items():
             samples, flagged = annotations.read_flags(shown, LABELS[kind])
             edited = _within(samples, spans)
             self._read_hand_flags(
-                kind, before[kind], (samples[edited], flagged[edited])
+                kind, shown_before, (samples[edited], flagged[edited])
             )
-        if "ecg" in self._kinds():
+        if "ecg" in before:
             upright, cleaned, _ = _ecg.prepare(raw, self.channels_["ecg"])
             self.r_peaks_ = _merge(
                 self.r_peaks_, self._read(shown, "ecg", upright), spans
@@ -509,7 +534,7 @@ class PhysioSignals:
             self.r_shape_ = _ecg.beat_shape(
                 cleaned, self.r_peaks_, self.first_samp_, self.sfreq_
             )
-        if "ppg" in self._kinds():
+        if "ppg" in before:
             cleaned, _ = _ppg.prepare(raw, self.channels_["ppg"])
             self.p_peaks_ = _merge(
                 self.p_peaks_,
@@ -521,7 +546,7 @@ class PhysioSignals:
             self.p_shape_ = _ppg.pulse_shape(
                 cleaned, self.p_peaks_, self.first_samp_, self.sfreq_
             )
-        if "veog" in self._spans():
+        if "veog" in chosen:
             self.blinks_ = _merge(
                 self.blinks_, annotations.read_spans(shown, "blink"), spans
             )
@@ -531,7 +556,7 @@ class PhysioSignals:
             self.blink_peaks_ = _eog.blink_peaks(
                 filtered, self.blinks_, self.first_samp_
             )
-        if "heog" in self._spans():
+        if "heog" in chosen:
             self.saccades_ = _merge(
                 self.saccades_, annotations.read_spans(shown, "saccade"), spans
             )
@@ -673,7 +698,7 @@ class PhysioSignals:
         """Plot the time between heartbeats (and between pulses) over the recording, flagged ones marked."""
         return _plotting.intervals(self, kinds, show)
 
-    def plot_epochs(self, raw, tmin=-0.3, tmax=0.6, kinds=None, show=True):
+    def plot_epochs(self, raw, kinds=None, tmin=-0.3, tmax=0.6, show=True):
         """Plot each signal around its events: every event on the left, the flagged ones on the right.
 
         Handy to see whether the detection worked: the events should look alike.
@@ -739,13 +764,10 @@ def _within(samples, spans):
     """Whether each sample falls in one of the ``spans``; all True without spans."""
     if spans is None:
         return np.ones(len(samples), bool)
-    return np.array(
-        [
-            ((spans[:, 0] <= sample) & (sample <= spans[:, 1])).any()
-            for sample in samples
-        ],
-        bool,
-    )
+    spans = spans[np.argsort(spans[:, 0])]
+    reach = np.maximum.accumulate(spans[:, 1])
+    k = np.searchsorted(spans[:, 0], samples, side="right") - 1
+    return (k >= 0) & (samples <= reach[np.maximum(k, 0)])
 
 
 def _merge(old, new, spans):

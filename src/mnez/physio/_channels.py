@@ -40,10 +40,10 @@ def add_proxies(raw, specs):
     return add_signals(raw, {label: data(raw, spec) for label, spec in proxies.items()})
 
 
-def add_signals(raw, signals):
-    """Add each signal in ``signals`` ({name: data}) to ``raw`` as an extra EOG channel."""
+def add_signals(raw, signals, ch_type="eog"):
+    """Add each signal in ``signals`` ({name: data}) to ``raw`` as an extra channel of ``ch_type``."""
     if signals:
-        info = mne.create_info(list(signals), raw.info["sfreq"], "eog")
+        info = mne.create_info(list(signals), raw.info["sfreq"], ch_type)
         extra = mne.io.RawArray(
             np.array(list(signals.values())),
             info,
