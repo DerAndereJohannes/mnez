@@ -1,12 +1,13 @@
-"""Preprocessing: find bad channels, mark noisy stretches as bad, and set the average reference."""
+"""Preprocessing: find bad channels, mark noisy and muscle stretches as bad, and set the average reference."""
 
 import warnings
 
 import mne
 import numpy as np
+from mne.preprocessing import annotate_muscle_zscore
 from pyprep.find_noisy_channels import NoisyChannels
 
-from .annotations import add_annotations
+from .annotations import add_annotations, crop_spans
 
 
 def find_bad_channels(
@@ -58,6 +59,40 @@ def find_bad_channels(
         if check:
             found += names
     return sorted(set(map(str, found)))
+
+
+def mark_bad_channels(raw, within=None, sfreq=None, **kwargs):
+    """Add the channels :func:`find_bad_channels` finds to ``raw.info["bads"]``.
+
+    ``within`` only looks inside spans you marked before, e.g., ``within=["rest", "task"]``.
+    ``sfreq`` checks a resampled copy, which is faster. Other arguments go to
+    :func:`find_bad_channels`.
+
+    Changes ``raw`` in place and returns it.
+    """
+    checked = (
+        raw.copy() if within is None else crop_spans(raw, within, concatenate=True)
+    )
+    if sfreq is not None:
+        checked.resample(sfreq)
+    found = find_bad_channels(checked, **kwargs)
+    raw.info["bads"] = sorted(set(raw.info["bads"]) | set(found))
+    return raw
+
+
+def annotate_muscle(raw, within=None, **kwargs):
+    """Mark muscle bursts as "BAD_muscle" with :func:`mne.preprocessing.annotate_muscle_zscore`.
+
+    ``within`` only looks inside spans you marked before, each on its own, e.g.,
+    ``within=["rest", "task"]``. Other arguments go to
+    :func:`~mne.preprocessing.annotate_muscle_zscore`, e.g., ``threshold=5``.
+
+    Changes ``raw`` in place and returns it.
+    """
+    for part in [raw] if within is None else crop_spans(raw, within):
+        muscle, _ = annotate_muscle_zscore(part, **kwargs)
+        add_annotations(raw, muscle)
+    return raw
 
 
 def annotate_ptp(raw, reject, window=1.0, pad=0.0, l_freq=None, h_freq=None):

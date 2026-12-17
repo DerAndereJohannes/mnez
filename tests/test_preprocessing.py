@@ -2,7 +2,13 @@ import mne
 import numpy as np
 import pytest
 
-from mnez.preprocessing import annotate_ptp, find_bad_channels, set_average_reference
+from mnez.preprocessing import (
+    annotate_muscle,
+    annotate_ptp,
+    find_bad_channels,
+    mark_bad_channels,
+    set_average_reference,
+)
 
 
 def _recording(triggers):
@@ -70,8 +76,33 @@ def test_find_bad_channels(raw):
     data = shared + rng.standard_normal(eeg.get_data().shape) * 2e-6
     data[3] = 0
     data[10] *= 50
-    data[20] = rng.standard_normal(eeg.n_times) * 20e-6
+    half = eeg.n_times // 2
+    data[20, half:] = rng.standard_normal(eeg.n_times - half) * 20e-6
     names = eeg.ch_names
     noisy = mne.io.RawArray(data, eeg.info, verbose=False)
     assert find_bad_channels(noisy) == sorted([names[3], names[10], names[20]])
     assert find_bad_channels(noisy, deviation=False) == sorted([names[3], names[20]])
+    noisy.set_annotations(mne.Annotations([0], [eeg.times[half]], "rest"))
+    assert mark_bad_channels(noisy, within="rest", sfreq=125) is noisy
+    assert noisy.info["bads"] == sorted([names[3], names[10]])
+    assert mark_bad_channels(noisy).info["bads"] == sorted(
+        [names[3], names[10], names[20]]
+    )
+
+
+def test_annotate_muscle():
+    rng = np.random.default_rng(0)
+    sfreq = 500.0
+    data = rng.standard_normal((4, int(60 * sfreq))) * 1e-6
+    burst = 50e-6 * np.sin(2 * np.pi * 125 * np.arange(int(sfreq)) / sfreq)
+    for start in (10, 40):
+        data[:, int(start * sfreq) : int((start + 1) * sfreq)] += burst
+    raw = mne.io.RawArray(data, mne.create_info(4, sfreq, "eeg"), verbose=False)
+    raw.set_annotations(mne.Annotations([0], [30], "task"))
+    annotate_muscle(raw, within="task", ch_type="eeg")
+    muscle = raw.annotations[raw.annotations.description == "BAD_muscle"]
+    assert len(muscle) == 1 and 9 < muscle.onset[0] < 11
+    raw.annotations.delete(np.flatnonzero(raw.annotations.description == "BAD_muscle"))
+    annotate_muscle(raw, ch_type="eeg")
+    muscle = raw.annotations[raw.annotations.description == "BAD_muscle"]
+    assert len(muscle) == 2 and 39 < muscle.onset[1] < 41
