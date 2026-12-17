@@ -20,6 +20,7 @@ dependencies = [
     "pandas>=3.1.2",
     "pooch>=1.5",
     "psutil>=7.2.2",
+    "pyprep>=0.4",
     # Not sure why, but mne seems to reject these versions
     "pyside6!=6.7.0,!=6.8.0,!=6.8.0.1,!=6.9.1",
     "scikit-learn>=1.10.0",

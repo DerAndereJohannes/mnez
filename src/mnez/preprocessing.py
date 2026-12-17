@@ -1,9 +1,63 @@
-"""Preprocessing: mark noisy stretches as bad, and set the average reference."""
+"""Preprocessing: find bad channels, mark noisy stretches as bad, and set the average reference."""
 
 import warnings
 
 import mne
 import numpy as np
+from pyprep.find_noisy_channels import NoisyChannels
+
+from .annotations import add_annotations
+
+
+def find_bad_channels(
+    raw,
+    deviation=True,
+    correlation=True,
+    dropout=False,
+    hf_noise=False,
+    snr=False,
+    psd=False,
+    ransac=False,
+    min_correlation=0.4,
+    fraction=0.01,
+):
+    """Names of bad EEG channels, found with pyprep's checks.
+
+    Flat channels are always found. By default also those that swing far more than the others
+    (``deviation``) or follow them too little (``correlation``): in more than ``fraction`` of 1 s
+    windows, they correlate less than ``min_correlation`` with the others. ``dropout``,
+    ``hf_noise`` (high-frequency noise), ``snr`` (noisy and uncorrelated), ``psd`` (odd spectrum)
+    and ``ransac`` (poorly predicted from the others; slow, needs channel positions) turn on
+    pyprep's other checks.
+    """
+    noisy = NoisyChannels(raw, ransac=ransac)
+    if deviation:
+        noisy.find_bad_by_deviation()
+    if hf_noise or snr:
+        noisy.find_bad_by_hfnoise()
+    if correlation or dropout or snr:
+        noisy.find_bad_by_correlation(
+            correlation_threshold=min_correlation, frac_bad=fraction
+        )
+    if snr:
+        noisy.find_bad_by_SNR()
+    if psd:
+        noisy.find_bad_by_PSD()
+    if ransac:
+        noisy.find_bad_by_ransac()
+    found = noisy.bad_by_nan + noisy.bad_by_flat
+    for check, names in [
+        (deviation, noisy.bad_by_deviation),
+        (correlation, noisy.bad_by_correlation),
+        (dropout, noisy.bad_by_dropout),
+        (hf_noise, noisy.bad_by_hf_noise),
+        (snr, noisy.bad_by_SNR),
+        (psd, noisy.bad_by_psd),
+        (ransac, noisy.bad_by_ransac),
+    ]:
+        if check:
+            found += names
+    return sorted(set(map(str, found)))
 
 
 def annotate_ptp(raw, reject, window=1.0, pad=0.0, l_freq=None, h_freq=None):
@@ -20,19 +74,23 @@ def annotate_ptp(raw, reject, window=1.0, pad=0.0, l_freq=None, h_freq=None):
         if l_freq is None and h_freq is None
         else raw.copy().load_data().filter(l_freq, h_freq)
     )
-    windows = mne.make_fixed_length_epochs(
-        measured, duration=window, reject_by_annotation=False, preload=True
-    )
-    starts = windows.events[:, 0] / raw.info["sfreq"]
-    windows.drop_bad(reject=reject)
-    bad = np.array([len(log) > 0 for log in windows.drop_log], bool)
+    size = round(window * raw.info["sfreq"])
+    n_windows = measured.n_times // size
+    bad = np.zeros(n_windows, bool)
+    types = measured.get_channel_types()
+    for k, name in enumerate(measured.ch_names):
+        if types[k] in reject and name not in measured.info["bads"]:
+            x = measured.get_data(picks=[k])[0, : n_windows * size]
+            x = x.reshape(n_windows, size)
+            bad |= x.max(axis=1) - x.min(axis=1) > reject[types[k]]
+    starts = (measured.first_samp + np.arange(n_windows) * size) / raw.info["sfreq"]
     spans = mne.Annotations(
         starts[bad] - pad,
         window + 2 * pad,
         "BAD_amplitude",
         orig_time=raw.annotations.orig_time,
     )
-    return raw.set_annotations(raw.annotations + spans)
+    return add_annotations(raw, spans)
 
 
 def set_average_reference(raw, online=None, montage=None):

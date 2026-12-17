@@ -2,7 +2,7 @@ import mne
 import numpy as np
 import pytest
 
-from mnez.preprocessing import annotate_ptp, set_average_reference
+from mnez.preprocessing import annotate_ptp, find_bad_channels, set_average_reference
 
 
 def _recording(triggers):
@@ -61,3 +61,17 @@ def test_set_average_reference():
     )
     set_average_reference(raw, online="FCz")
     assert raw.ch_names.count("FCz") == 1
+
+
+def test_find_bad_channels(raw):
+    eeg = raw.copy().load_data().pick("eeg")
+    rng = np.random.default_rng(0)
+    shared = rng.standard_normal(eeg.n_times) * 20e-6
+    data = shared + rng.standard_normal(eeg.get_data().shape) * 2e-6
+    data[3] = 0
+    data[10] *= 50
+    data[20] = rng.standard_normal(eeg.n_times) * 20e-6
+    names = eeg.ch_names
+    noisy = mne.io.RawArray(data, eeg.info, verbose=False)
+    assert find_bad_channels(noisy) == sorted([names[3], names[10], names[20]])
+    assert find_bad_channels(noisy, deviation=False) == sorted([names[3], names[20]])
