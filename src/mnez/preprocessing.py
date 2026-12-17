@@ -1,6 +1,8 @@
 """Preprocessing: find bad channels, mark noisy and muscle stretches as bad, and set the average reference."""
 
 import warnings
+from collections.abc import Sequence
+from typing import Any
 
 import mne
 import numpy as np
@@ -11,17 +13,17 @@ from .annotations import add_annotations, crop_spans
 
 
 def find_bad_channels(
-    raw,
-    deviation=True,
-    correlation=True,
-    dropout=False,
-    hf_noise=False,
-    snr=False,
-    psd=False,
-    ransac=False,
-    min_correlation=0.4,
-    fraction=0.01,
-):
+    raw: mne.io.BaseRaw,
+    deviation: bool = True,
+    correlation: bool = True,
+    dropout: bool = False,
+    hf_noise: bool = False,
+    snr: bool = False,
+    psd: bool = False,
+    ransac: bool = False,
+    min_correlation: float = 0.4,
+    fraction: float = 0.01,
+) -> list[str]:
     """Names of bad EEG channels, found with pyprep's checks.
 
     Flat channels are always found. By default also those that swing far more than the others
@@ -61,7 +63,12 @@ def find_bad_channels(
     return sorted(set(map(str, found)))
 
 
-def mark_bad_channels(raw, within=None, sfreq=None, **kwargs):
+def mark_bad_channels[RawT: mne.io.BaseRaw](
+    raw: RawT,
+    within: str | Sequence[str] | None = None,
+    sfreq: float | None = None,
+    **kwargs: Any,
+) -> RawT:
     """Add the channels :func:`find_bad_channels` finds to ``raw.info["bads"]``.
 
     ``within`` only looks inside spans you marked before, e.g., ``within=["rest", "task"]``.
@@ -80,7 +87,9 @@ def mark_bad_channels(raw, within=None, sfreq=None, **kwargs):
     return raw
 
 
-def annotate_muscle(raw, within=None, **kwargs):
+def annotate_muscle[RawT: mne.io.BaseRaw](
+    raw: RawT, within: str | Sequence[str] | None = None, **kwargs: Any
+) -> RawT:
     """Mark muscle bursts as "BAD_muscle" with :func:`mne.preprocessing.annotate_muscle_zscore`.
 
     ``within`` only looks inside spans you marked before, each on its own, e.g.,
@@ -95,7 +104,14 @@ def annotate_muscle(raw, within=None, **kwargs):
     return raw
 
 
-def annotate_ptp(raw, reject, window=1.0, pad=0.0, l_freq=None, h_freq=None):
+def annotate_ptp[RawT: mne.io.BaseRaw](
+    raw: RawT,
+    reject: dict[str, float],
+    window: float = 1.0,
+    pad: float = 0.0,
+    l_freq: float | None = None,
+    h_freq: float | None = None,
+) -> RawT:
     """Mark every stretch of ``window`` seconds that swings too much as "BAD_amplitude".
 
     ``reject`` works as in :class:`mne.Epochs`, e.g., ``dict(eeg=1000e-6)``; bad channels are
@@ -115,7 +131,8 @@ def annotate_ptp(raw, reject, window=1.0, pad=0.0, l_freq=None, h_freq=None):
     types = measured.get_channel_types()
     for k, name in enumerate(measured.ch_names):
         if types[k] in reject and name not in measured.info["bads"]:
-            x = measured.get_data(picks=[k])[0, : n_windows * size]
+            # MNE's get_data hint also allows a tuple, which only return_times=True gives
+            x = measured.get_data(picks=name)[0, : n_windows * size]  # pyrefly: ignore[bad-index]
             x = x.reshape(n_windows, size)
             bad |= x.max(axis=1) - x.min(axis=1) > reject[types[k]]
     starts = (measured.first_samp + np.arange(n_windows) * size) / raw.info["sfreq"]
@@ -128,7 +145,11 @@ def annotate_ptp(raw, reject, window=1.0, pad=0.0, l_freq=None, h_freq=None):
     return add_annotations(raw, spans)
 
 
-def set_average_reference(raw, online=None, montage=None):
+def set_average_reference[RawT: mne.io.BaseRaw](
+    raw: RawT,
+    online: str | None = None,
+    montage: mne.channels.DigMontage | str | None = None,
+) -> RawT:
     """Set the EEG to the average reference, adding the online reference channel back first.
 
     ``online`` is the channel the EEG was recorded against, e.g., "FCz"; it is added as a flat
@@ -157,4 +178,5 @@ def set_average_reference(raw, online=None, montage=None):
         raise ValueError(
             f"raw has no position for {online!r}: pass a montage that holds it"
         )
-    return raw.set_eeg_reference("average")
+    raw.set_eeg_reference("average")
+    return raw

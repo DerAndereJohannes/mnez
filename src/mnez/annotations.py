@@ -1,12 +1,21 @@
 """Annotations: mark parts of a recording from its triggers, and turn events into annotations and back."""
 
+from collections.abc import Sequence
 from typing import Literal, overload
 
 import mne
 import numpy as np
 
 
-def annotate_spans(raw, name, start, stop, within=None, min_duration=None, count=None):
+def annotate_spans[RawT: mne.io.BaseRaw](
+    raw: RawT,
+    name: str,
+    start: str | Sequence[str],
+    stop: str | Sequence[str],
+    within: str | None = None,
+    min_duration: float | None = None,
+    count: int | None = None,
+) -> RawT:
     """Mark the parts of a recording between two triggers, e.g., every rest block.
 
     Each span runs from a ``start`` trigger to the next ``stop`` trigger and is added to
@@ -87,16 +96,16 @@ def annotate_spans(raw, name, start, stop, within=None, min_duration=None, count
     return add_annotations(raw, spans)
 
 
-def get_spans(raw, descriptions):
+def get_spans(raw: mne.io.BaseRaw, descriptions: str | Sequence[str]) -> np.ndarray:
     """Start and stop samples of the annotations called ``descriptions``, e.g.,
     ``get_spans(raw, ["rest", "task"])`` or ``get_spans(raw, "rest")``, sorted by start.
     """
     annotations = raw.annotations
-    descriptions = np.atleast_1d(descriptions)
-    missing = set(descriptions) - set(annotations.description)
+    names = np.atleast_1d(descriptions)
+    missing = set(names) - set(annotations.description)
     if missing:
         raise ValueError(f"raw has no annotation {sorted(missing)}")
-    match = np.isin(annotations.description, descriptions)
+    match = np.isin(annotations.description, names)
     onset, duration = annotations.onset[match], annotations.duration[match]
     spans = np.round(
         np.column_stack([onset, onset + duration]) * raw.info["sfreq"]
@@ -106,13 +115,25 @@ def get_spans(raw, descriptions):
 
 @overload
 def crop_spans(
-    raw, descriptions, pad=0.0, concatenate: Literal[False] = False
+    raw: mne.io.BaseRaw,
+    descriptions: str | Sequence[str],
+    pad: float = 0.0,
+    concatenate: Literal[False] = False,
 ) -> list[mne.io.RawArray]: ...
 @overload
 def crop_spans(
-    raw, descriptions, pad=0.0, *, concatenate: Literal[True]
-) -> mne.io.BaseRaw: ...
-def crop_spans(raw, descriptions, pad=0.0, concatenate=False):
+    raw: mne.io.BaseRaw,
+    descriptions: str | Sequence[str],
+    pad: float = 0.0,
+    *,
+    concatenate: Literal[True],
+) -> mne.io.RawArray: ...
+def crop_spans(
+    raw: mne.io.BaseRaw,
+    descriptions: str | Sequence[str],
+    pad: float = 0.0,
+    concatenate: bool = False,
+) -> list[mne.io.RawArray] | mne.io.RawArray:
     """Each part of a recording annotated as ``descriptions`` as its own recording, e.g.,
     ``crop_spans(raw, ["rest"], pad=16.5)``. ``pad`` keeps that many seconds on both sides, e.g.,
     so a filter has room; ``crop_spans(piece, ["rest"])`` cuts it back afterwards. With
@@ -129,7 +150,8 @@ def crop_spans(raw, descriptions, pad=0.0, concatenate=False):
             data = raw.get_data(
                 start=first - raw.first_samp, stop=last - raw.first_samp
             )
-            piece = mne.io.RawArray(data, raw.info, first_samp=first, verbose=False)
+            # MNE's get_data hint also allows a tuple, which only return_times=True gives
+            piece = mne.io.RawArray(data, raw.info, first_samp=first, verbose=False)  # pyrefly: ignore[bad-argument-type]
             annotations = raw.annotations.copy()
             if annotations.orig_time is None:
                 annotations.onset -= first / sfreq
@@ -159,12 +181,17 @@ def crop_spans(raw, descriptions, pad=0.0, concatenate=False):
     return joined
 
 
-def add_annotations(raw, annotations):
+def add_annotations[RawT: mne.io.BaseRaw](
+    raw: RawT, annotations: mne.Annotations
+) -> RawT:
     """Add ``annotations`` to those of ``raw``. Changes ``raw`` in place and returns it."""
-    return raw.set_annotations(raw.annotations + annotations)
+    raw.set_annotations(raw.annotations + annotations)
+    return raw
 
 
-def add_events(raw, events):
+def add_events[RawT: mne.io.BaseRaw](
+    raw: RawT, events: dict[str, tuple[np.ndarray, np.ndarray]]
+) -> RawT:
     """Add events as one-sample annotations, e.g., ``add_events(raw, {"R": (peaks, [])})``.
 
     ``events`` maps a name to its samples and the samples to flag, which become ``name?``.
@@ -177,7 +204,7 @@ def add_events(raw, events):
     return raw
 
 
-def add_spans(raw, spans):
+def add_spans[RawT: mne.io.BaseRaw](raw: RawT, spans: dict[str, np.ndarray]) -> RawT:
     """Add spans as annotations, e.g., ``add_spans(raw, {"blink": blinks})``.
 
     ``spans`` maps a name to its start and stop samples. Changes ``raw`` in place and returns it.
@@ -191,31 +218,29 @@ def add_spans(raw, spans):
     return raw
 
 
-def read_spans(raw, name):
+def read_spans(raw: mne.io.BaseRaw, name: str) -> np.ndarray:
     """Start and stop samples of the ``name`` (and ``name?``) annotations."""
-    marks = raw.annotations[np.isin(raw.annotations.description, [name, f"{name}?"])]
+    match = np.isin(raw.annotations.description, [name, f"{name}?"])
     sfreq = raw.info["sfreq"]
-    onsets = np.round(marks.onset * sfreq).astype(int)
-    return np.column_stack(
-        [onsets, onsets + np.round(marks.duration * sfreq).astype(int)]
-    ).reshape(-1, 2)
+    onsets = np.round(raw.annotations.onset[match] * sfreq).astype(int)
+    durations = np.round(raw.annotations.duration[match] * sfreq).astype(int)
+    return np.column_stack([onsets, onsets + durations]).reshape(-1, 2)
 
 
-def read_events(raw, name):
+def read_events(raw: mne.io.BaseRaw, name: str) -> np.ndarray:
     """Samples of the ``name`` (and ``name?``) annotations."""
     return read_flags(raw, name)[0]
 
 
-def read_flags(raw, name):
+def read_flags(raw: mne.io.BaseRaw, name: str) -> tuple[np.ndarray, np.ndarray]:
     """Samples of the ``name`` (and ``name?``) annotations, and which of them are ``name?``."""
-    marks = raw.annotations[np.isin(raw.annotations.description, [name, f"{name}?"])]
-    return np.round(marks.onset * raw.info["sfreq"]).astype(
-        int
-    ), marks.description == f"{name}?"
+    match = np.isin(raw.annotations.description, [name, f"{name}?"])
+    samples = np.round(raw.annotations.onset[match] * raw.info["sfreq"]).astype(int)
+    return samples, raw.annotations.description[match] == f"{name}?"
 
 
-def _same(trigger, description):
+def _same(trigger: str, description: str) -> bool:
     """Whether ``description`` is ``trigger``, ignoring spaces and anything before a "/"."""
-    return str(description).split("/")[-1].replace(" ", "") == str(trigger).split("/")[
+    return description.split("/")[-1].replace(" ", "") == trigger.split("/")[
         -1
     ].replace(" ", "")
