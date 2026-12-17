@@ -11,6 +11,7 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     "defusedxml>=0.7",
+    "joblib>=1.3",
     "matplotlib>=3.9",
     "mne>=1.8",
     # Make sure that we don't break when mne-qt-browser updates
@@ -24,6 +25,7 @@ dependencies = [
     # Not sure why, but mne seems to reject these versions
     "pyside6!=6.7.0,!=6.8.0,!=6.8.0.1,!=6.9.1",
     "scikit-learn>=1.10.0",
+    "threadpoolctl>=3.1",
     "scipy>=1.14",
 ]
 
