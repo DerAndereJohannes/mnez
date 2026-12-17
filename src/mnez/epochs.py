@@ -1,21 +1,25 @@
 """Epochs around any events, named after the part of the recording each falls in."""
 
+from collections.abc import Sequence
+from typing import Any
+
 import mne
 import numpy as np
+import pandas as pd
 
 from .annotations import get_spans
 
 
 def create_epochs(
-    raw,
-    events,
-    event_id=None,
-    conditions=None,
-    metadata=None,
-    tmin=-0.2,
-    tmax=0.5,
-    **kwargs,
-):
+    raw: mne.io.BaseRaw,
+    events: np.ndarray,
+    event_id: dict[str, int] | str | None = None,
+    conditions: Sequence[str] | None = None,
+    metadata: pd.DataFrame | None = None,
+    tmin: float = -0.2,
+    tmax: float = 0.5,
+    **kwargs: Any,
+) -> mne.Epochs:
     """Epochs around events, named after the part of the recording each falls in.
 
     ``events`` is an MNE events array, with ``event_id`` naming its codes as in

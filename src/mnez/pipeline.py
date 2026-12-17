@@ -9,8 +9,10 @@ import threading
 import time
 import traceback
 from collections import Counter
+from collections.abc import Callable, Container, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import mne
 import psutil
@@ -65,18 +67,18 @@ class Participant:
     cache = Path("cache")
     kinds = KINDS
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"{type(self).__name__}({self.id}: {', '.join(self.files) or 'no cache files'})"
 
     @classmethod
-    def id_of(cls, path):
+    def id_of(cls, path: str | Path) -> int:
         """The participant number in a file name: its first number, e.g., 1 in ``001A.vhdr``."""
         number = re.search(r"\d+", Path(path).name)
         if number is None:
             raise ValueError(f"No number in the file name {Path(path).name!r}")
         return int(number.group())
 
-    def file(self, kind, desc=None):
+    def file(self, kind: str, desc: str | None = None) -> Path:
         """Where the file of ``kind`` goes, e.g., ``cache/sub-001-ave.fif``, whether it exists yet or not.
         ``desc`` names a variant, e.g., ``desc="clean"`` gives ``cache/sub-001-clean-ave.fif``.
         """
@@ -87,7 +89,7 @@ class Participant:
         )
 
     @property
-    def files(self):
+    def files(self) -> dict[str, Path]:
         """The saved files that exist, by kind, e.g., ``{"physio": ..., "clean-ave": ...}``."""
         prefix = f"sub-{self.id:03d}-"
         found = {}
@@ -98,11 +100,13 @@ class Participant:
                     found[rest[: -len(extension)]] = path
         return found
 
-    def read(self, kind, desc=None):
+    def read(self, kind: str, desc: str | None = None) -> Any:
         """Read a saved file, e.g., ``participant.read("physio")`` or ``read("ave", desc="clean")``."""
         return self.kinds[kind][1](self.file(kind, desc))
 
-    def raw(self, cached=True, preload=False, **kwargs):
+    def raw(
+        self, cached: bool = True, preload: bool = False, **kwargs: Any
+    ) -> mne.io.BaseRaw:
         """The recording. With ``cached``, the saved annotations ("annot") and bad channels ("bads") are
         applied. Other options go to :func:`mne.io.read_raw`, e.g., ``eog=["HEOG"]``.
         """
@@ -115,7 +119,11 @@ class Participant:
         return raw
 
 
-def find_participants(participant, paths, include=None):
+def find_participants[P: Participant](
+    participant: type[P],
+    paths: Iterable[str | Path],
+    include: Container[int] | None = None,
+) -> dict[int, P]:
     """All participants of the recordings in ``paths``, by number, e.g.,
     ``find_participants(Participant, Path("data").glob("*.vhdr"))``.
 
@@ -142,7 +150,9 @@ def _report(level, text):
     print(f"{tag} {text}", flush=True)
 
 
-def parse_args(participants, argv=None):
+def parse_args(
+    participants: Mapping[int, Participant], argv: list[str] | None = None
+) -> argparse.Namespace:
     """The participants and options typed after the script, e.g., ``step.py 2 3 --jobs 4``, for :func:`run`."""
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -173,7 +183,7 @@ def parse_args(participants, argv=None):
     return args
 
 
-def variants(**options):
+def variants(**options: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Every combination of named options, e.g., ``variants(min_rr={"rr-none": None, "rr-500ms": 0.5})``."""
     combinations = {}
     for names in itertools.product(*options.values()):
@@ -183,15 +193,15 @@ def variants(**options):
 
 
 def run(
-    function,
-    participants,
-    needs=(),
-    makes=(),
-    variants=None,
-    recompute=False,
-    n_jobs=1,
-    **kwargs,
-):
+    function: Callable[..., Any],
+    participants: Iterable[Participant] | Mapping[int, Participant],
+    needs: Iterable[str | tuple[str, str]] = (),
+    makes: Iterable[str] = (),
+    variants: dict[str, dict[str, Any]] | None = None,
+    recompute: bool = False,
+    n_jobs: int = 1,
+    **kwargs: Any,
+) -> dict[Any, Any]:
     """Call ``function(participant, **kwargs)`` for each participant.
 
     Skips participants missing a file in ``needs``, e.g., ``["physio", ("ica", "clean")]``, or
@@ -199,14 +209,14 @@ def run(
     one, passing its name as ``desc`` and saving ``makes`` under it. ``n_jobs`` runs participants
     at once, sharing the CPU cores. Returns ``{id: result or error}``, by variant name if given.
     """
-    if isinstance(participants, dict):
+    if isinstance(participants, Mapping):
         participants = participants.values()
-    needs = [[name] if isinstance(name, str) else name for name in needs]
+    wanted = [[name] if isinstance(name, str) else name for name in needs]
     step = function.__name__
 
     todo, n_done, n_missing = [], 0, 0
     for participant in participants:
-        missing = [participant.file(*name) for name in needs]
+        missing = [participant.file(*name) for name in wanted]
         missing = [fname.name for fname in missing if not fname.exists()]
         if missing:
             n_missing += 1
@@ -227,8 +237,8 @@ def run(
     )
 
     n_jobs = min(effective_n_jobs(n_jobs), max(len(todo), 1))
-    script = getattr(sys.modules["__main__"], "__file__", "<dynamic-code>")
-    n_threads = max(1, os.cpu_count() // n_jobs) if n_jobs > 1 else None
+    script = getattr(sys.modules["__main__"], "__file__", None) or "<dynamic-code>"
+    n_threads = max(1, (os.cpu_count() or 1) // n_jobs) if n_jobs > 1 else None
 
     def call(participant, desc, values):
         name = f"{step} participant {participant.id}" + (f" {desc}" if desc else "")
@@ -257,17 +267,16 @@ def run(
             return result
         frames = traceback.StackSummary.from_list(
             [
-                (
+                traceback.FrameSummary(
                     script if f.filename == "<dynamic-code>" else f.filename,
                     f.lineno,
                     f.name,
-                    None,
                 )
                 for f in traceback.extract_tb(result.__traceback__)[1:]
             ]
         )
         problem = f"{type(result).__name__}: {result}"
-        result.trace = (
+        result.trace = (  # pyrefly: ignore[missing-attribute]
             f"Traceback (most recent call last):\n{''.join(frames.format())}{problem}"
         )
         last = frames[-1]
@@ -288,7 +297,7 @@ def run(
             failed[f"{participant.id}" + (f" {desc}" if desc else "")] = outcome
     for label, error in failed.items():
         _report("error", f"{step} participant {label}, full traceback:")
-        print(f"{error.trace}\n")
+        print(f"{error.trace}\n")  # pyrefly: ignore[missing-attribute]
     if todo:
         _report(
             "info",

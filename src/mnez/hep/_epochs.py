@@ -1,15 +1,26 @@
 """Epochs around each heartbeat."""
 
+from collections.abc import Callable, Sequence
+from typing import Any, Literal
+
+import mne
 import numpy as np
 
 from ..epochs import _condition_spans, _events, _span_of, create_epochs
+from ..physio import PhysioSignals
 
 NAMES = dict(ecg="R", ppg="pulse")
 
 
 def create_hep_epochs(
-    raw, physio, kind="ecg", tmin=-0.2, tmax=0.8, conditions=None, **kwargs
-):
+    raw: mne.io.BaseRaw,
+    physio: PhysioSignals,
+    kind: Literal["ecg", "ppg"] = "ecg",
+    tmin: float = -0.2,
+    tmax: float = 0.8,
+    conditions: Sequence[str] | None = None,
+    **kwargs: Any,
+) -> mne.Epochs:
     """Epochs around each R peak ("ecg") or pulse ("ppg") of a fitted ``PhysioSignals``.
 
     Each epoch gets a row of ``physio.get_metadata``, so ``epochs["not flagged and eye == 'none'"]``
@@ -37,8 +48,14 @@ def create_hep_epochs(
 
 
 def make_surrogate_events(
-    raw, physio, kind="ecg", n=1000, max_shift=0.5, conditions=None, seed=None
-):
+    raw: mne.io.BaseRaw,
+    physio: PhysioSignals,
+    kind: Literal["ecg", "ppg"] = "ecg",
+    n: int = 1000,
+    max_shift: float = 0.5,
+    conditions: Sequence[str] | None = None,
+    seed: int | None = None,
+) -> tuple[list[np.ndarray], Callable[[np.ndarray], np.ndarray]]:
     """Fake heartbeats to compare with: the real ones, shifted in time by a random amount.
 
     Each of the ``n`` sets shifts all beats of a part of the recording by the same random amount
@@ -77,5 +94,5 @@ def make_surrogate_events(
     return surrogates, _middle_95
 
 
-def _middle_95(data):
+def _middle_95(data: np.ndarray) -> np.ndarray:
     return np.percentile(data, [2.5, 97.5], axis=0)

@@ -6,7 +6,7 @@ One-sample annotations, like R peaks, are all edge, so otherwise you can only re
 _original = None
 
 
-def enable():
+def enable() -> None:
     """Switch Ctrl + drag on."""
     global _original
     if _original is not None:
@@ -33,7 +33,7 @@ def enable():
     _original = original
 
 
-def disable():
+def disable() -> None:
     """Switch Ctrl + drag off: dragging an edge resizes again."""
     global _original
     if _original is None:
@@ -44,5 +44,5 @@ def disable():
     _original = None
 
 
-def is_enabled():
+def is_enabled() -> bool:
     return _original is not None

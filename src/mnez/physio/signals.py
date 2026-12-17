@@ -1,10 +1,14 @@
 """PhysioSignals: find, check, fix and save heartbeats, pulses, blinks and saccades."""
 
 import json
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Any, Literal, Self
 
 import mne
 import numpy as np
+import pandas as pd
+from matplotlib.figure import Figure
 
 from .. import annotations, browser
 from . import _channels, _ecg, _eog, _plotting, _ppg
@@ -12,6 +16,9 @@ from ._eog import SPANS
 from ._events import LABELS, PREFIX, interval_flags, pair, selected, snap
 from ._report import report as print_report
 from ._report import summary
+
+type Kind = Literal["ecg", "ppg", "veog", "heog"]
+type Channel = str | tuple[str, str] | None
 
 DEFAULTS = dict(ecg="ECG", ppg="PPG", veog="VEOG", heog="HEOG")
 MIN_SHAPE, MAX_ODD_SHARE = 0.66, 0.1
@@ -78,17 +85,17 @@ class PhysioSignals:
 
     def __init__(
         self,
-        ecg="auto",
-        ppg="auto",
-        veog="auto",
-        heog="auto",
-        r_method="neurokit",
-        p_landmark="upstroke",
-        min_rr=0.3,
-        snap=0.01,
-        pair=True,
-        pair_window=(0.05, 0.6),
-    ):
+        ecg: Channel = "auto",
+        ppg: Channel = "auto",
+        veog: Channel = "auto",
+        heog: Channel = "auto",
+        r_method: Literal["neurokit", "mne"] = "neurokit",
+        p_landmark: Literal["upstroke", "foot", "peak"] = "upstroke",
+        min_rr: float = 0.3,
+        snap: float = 0.01,
+        pair: bool = True,
+        pair_window: tuple[float, float] = (0.05, 0.6),
+    ) -> None:
         self.ecg = ecg
         self.ppg = ppg
         self.veog = veog
@@ -100,7 +107,7 @@ class PhysioSignals:
         self.pair = pair
         self.pair_window = pair_window
 
-    def fit(self, raw):
+    def fit(self, raw: mne.io.BaseRaw) -> Self:
         """Find the events in ``raw``."""
         self.sfreq_ = raw.info["sfreq"]
         self.first_samp_ = raw.first_samp
@@ -196,28 +203,28 @@ class PhysioSignals:
         return getattr(self, f"{PREFIX[kind]}_peaks_")
 
     @property
-    def r_times_(self):
+    def r_times_(self) -> np.ndarray:
         """R peak times (s), as in ``raw.times``."""
         return (self.r_peaks_ - self.first_samp_) / self.sfreq_
 
     @property
-    def p_times_(self):
+    def p_times_(self) -> np.ndarray:
         """Pulse times (s), as in ``raw.times``."""
         return (self.p_peaks_ - self.first_samp_) / self.sfreq_
 
     @property
-    def rr_(self):
+    def rr_(self) -> np.ndarray:
         """Time between R peaks (s)."""
         return np.diff(self.r_peaks_) / self.sfreq_
 
     @property
-    def pairs_(self):
+    def pairs_(self) -> np.ndarray:
         """For each R peak, the index of its pulse in ``p_peaks_``; -1 if it has none."""
         lo, hi = (round(s * self.sfreq_) for s in self.pair_window)
         return pair(self.r_peaks_, self.p_peaks_, lo, hi)
 
     @property
-    def rp_delay_(self):
+    def rp_delay_(self) -> np.ndarray:
         """Time (s) from each R peak to its pulse; NaN if it has none."""
         pairs = self.pairs_
         return np.where(
@@ -225,8 +232,13 @@ class PhysioSignals:
         )
 
     def quality(
-        self, window=9, long=1.6, short=0.6, min_shape=MIN_SHAPE, epoch=(-0.2, 0.6)
-    ):
+        self,
+        window: int = 9,
+        long: float = 1.6,
+        short: float = 0.6,
+        min_shape: float = MIN_SHAPE,
+        epoch: tuple[float, float] = (-0.2, 0.6),
+    ) -> dict[str, dict[str, Any]]:
         """How good the events are: which heartbeats and pulses look doubtful, and why.
 
         For R peaks and pulses, an event is flagged as
@@ -247,7 +259,7 @@ class PhysioSignals:
         """
         paired = self.pair and len(self._kinds()) == 2
         minutes = self.n_times_ / self.sfreq_ / 60
-        result = {}
+        result: dict[str, dict[str, Any]] = {}
         for kind in self._kinds():
             samples = self._peaks(kind)
             checks = interval_flags(
@@ -321,7 +333,9 @@ class PhysioSignals:
                 result[eye]["falling"] = int(np.sum(self.saccade_direction_ < 0))
         return result
 
-    def get_events(self, raw=None, event_id=999, kind="ecg"):
+    def get_events(
+        self, raw: mne.io.BaseRaw | None = None, event_id: int = 999, kind: Kind = "ecg"
+    ) -> np.ndarray:
         """The events as an MNE events array, e.g., for :class:`mne.Epochs`.
 
         ``kind`` is "ecg" (R peaks), "ppg" (pulses), "veog" (blink peaks) or "heog" (saccade starts).
@@ -334,7 +348,11 @@ class PhysioSignals:
             [samples, np.zeros(len(samples), int), np.full(len(samples), event_id)]
         )
 
-    def get_metadata(self, kind="ecg", epoch=(-0.2, 0.6)):
+    def get_metadata(
+        self,
+        kind: Literal["ecg", "ppg"] = "ecg",
+        epoch: tuple[float, float] = (-0.2, 0.6),
+    ) -> pd.DataFrame:
         """One row per R peak ("ecg") or pulse ("ppg"), for ``epochs.metadata``.
 
         The columns say when the event happened (``time``), the gaps before and after it, whether it
@@ -380,7 +398,7 @@ class PhysioSignals:
             )
         return pd.DataFrame(table)
 
-    def to_annotations(self):
+    def to_annotations(self) -> mne.Annotations:
         """The events as MNE annotations: "R" and "P" for R peaks and pulses, "blink" and "saccade" spans."""
         marks = mne.Annotations([], [], [])
         for kind in self._kinds():
@@ -445,14 +463,14 @@ class PhysioSignals:
 
     def review(
         self,
-        raw,
-        kinds=None,
-        conditions=None,
-        start=None,
-        duration=5.0,
-        detection_signals=False,
-        **kwargs,
-    ):
+        raw: mne.io.BaseRaw,
+        kinds: Kind | Sequence[Kind] | None = None,
+        conditions: Sequence[str] | None = None,
+        start: float | None = None,
+        duration: float = 5.0,
+        detection_signals: bool = False,
+        **kwargs: Any,
+    ) -> Self:
         """Open the recording in the browser to check and fix the events.
 
         Press "a" to edit. Drag an event to move it, right-click it to delete it, or drag on empty
@@ -589,7 +607,7 @@ class PhysioSignals:
             placed[kept], snap(signal, placed[~kept], self.first_samp_, self._half())
         )
 
-    def save(self, fname, overwrite=False):
+    def save(self, fname: str | Path, overwrite: bool = False) -> None:
         """Save the settings and all events, edits included, to a JSON file; read it with :func:`read_physio`."""
         fname = Path(fname)
         if fname.exists() and not overwrite:
@@ -635,8 +653,16 @@ class PhysioSignals:
         fname.write_text(json.dumps(state, indent=1))
 
     def find_ica_components(
-        self, ica, raw, kinds=None, n_components=1, tmin=-0.5, tmax=0.5
-    ):
+        self,
+        ica: mne.preprocessing.ICA,
+        raw: mne.io.BaseRaw,
+        kinds: Literal["veog", "heog"]
+        | Sequence[Literal["veog", "heog"]]
+        | None = None,
+        n_components: int = 1,
+        tmin: float = -0.5,
+        tmax: float = 0.5,
+    ) -> dict[str, tuple[list[int], np.ndarray]]:
         """Find the ICA components of the blinks ("veog") and the saccades ("heog").
 
         Uses MNE's :meth:`~mne.preprocessing.ICA.find_bads_eog` around the blinks and saccades found
@@ -646,19 +672,19 @@ class PhysioSignals:
         Returns ``{"veog": (indices, scores), "heog": ...}`` and also stores the indices in
         ``ica.labels_["VEOG"]`` and ``ica.labels_["HEOG"]``, so ``ica.exclude = ica.labels_["VEOG"]``.
         """
-        kinds = selected(kinds, self._spans())
+        chosen = selected(kinds, self._spans())
         names = {
-            kind: _channels.proxy_label(kind, self.channels_[kind]) for kind in kinds
+            kind: _channels.proxy_label(kind, self.channels_[kind]) for kind in chosen
         }
         missing = {
             kind: self.channels_[kind]
-            for kind in kinds
+            for kind in chosen
             if names[kind] not in raw.ch_names
         }
         if missing:
             raw = _channels.add_proxies(raw.copy().load_data(), missing)
         events = []
-        for code, kind in enumerate(kinds, 1):
+        for code, kind in enumerate(chosen, 1):
             samples = self._peaks(kind)
             samples = samples[
                 (samples + tmin * self.sfreq_ >= raw.first_samp)
@@ -674,17 +700,19 @@ class PhysioSignals:
         epochs = mne.Epochs(
             raw,
             events,
-            dict(zip(kinds, range(1, len(kinds) + 1))),
+            dict(zip(chosen, range(1, len(chosen) + 1))),
             tmin,
             tmax,
             baseline=None,
-            picks=[*ica.ch_names, *names.values()],
+            # MNE's hints leave out lists for picks, which its docs allow, and allow
+            # ch_names to be None, which it is not once the ICA is fitted
+            picks=[*ica.ch_names, *names.values()],  # pyrefly: ignore[bad-argument-type, not-iterable]
             preload=True,
             event_repeated="drop",
             verbose=False,
         )
-        found = {}
-        for kind in kinds:
+        found: dict[str, tuple[list[int], np.ndarray]] = {}
+        for kind in chosen:
             _, scores = ica.find_bads_eog(
                 epochs[kind], ch_name=names[kind], verbose=False
             )
@@ -694,18 +722,27 @@ class PhysioSignals:
             found[kind] = (indices, scores)
         return found
 
-    def plot_intervals(self, kinds=None, show=True):
+    def plot_intervals(
+        self, kinds: Kind | Sequence[Kind] | None = None, show: bool = True
+    ) -> Figure:
         """Plot the time between heartbeats (and between pulses) over the recording, flagged ones marked."""
         return _plotting.intervals(self, kinds, show)
 
-    def plot_epochs(self, raw, kinds=None, tmin=-0.3, tmax=0.6, show=True):
+    def plot_epochs(
+        self,
+        raw: mne.io.BaseRaw,
+        kinds: Kind | Sequence[Kind] | None = None,
+        tmin: float = -0.3,
+        tmax: float = 0.6,
+        show: bool = True,
+    ) -> Figure:
         """Plot each signal around its events: every event on the left, the flagged ones on the right.
 
         Handy to see whether the detection worked: the events should look alike.
         """
         return _plotting.epochs(self, raw, tmin, tmax, kinds, show)
 
-    def report(self):
+    def report(self) -> None:
         """Print a short summary: how many events, how many flagged and why, and what you edited."""
         print_report(self)
 
@@ -713,14 +750,15 @@ class PhysioSignals:
         return summary(self)
 
 
-def read_physio(fname):
+def read_physio(fname: str | Path) -> PhysioSignals:
     """Read a ``PhysioSignals`` saved with ``save``."""
     state = json.loads(Path(fname).read_text())
     spec = lambda value: tuple(value) if isinstance(value, list) else value
-    settings = {name: spec(value) for name, value in state["settings"].items()}
-    physio = PhysioSignals(
-        **{**settings, "pair_window": tuple(state["settings"]["pair_window"])}
-    )
+    settings: dict[str, Any] = {
+        name: spec(value) for name, value in state["settings"].items()
+    }
+    settings["pair_window"] = tuple(state["settings"]["pair_window"])
+    physio = PhysioSignals(**settings)
     physio.sfreq_, physio.first_samp_, physio.n_times_ = (
         state["sfreq"],
         state["first_samp"],

@@ -13,11 +13,17 @@ from itertools import combinations
 import matplotlib.pyplot as plt
 import mne
 import numpy as np
+from matplotlib.figure import Figure
 
 from . import caps
 
 
-def check_blink_wiring(raw, events, renames=None, cap=None):
+def check_blink_wiring(
+    raw: mne.io.BaseRaw,
+    events: np.ndarray,
+    renames: dict[str, dict[str, str]] | None = None,
+    cap: caps.Cap | str | None = None,
+) -> dict[str, float]:
     """How much the recorded blinks look like a blink, as recorded and with the electrodes swapped.
 
     ``events`` are the blink peaks, e.g., ``physio.blink_peaks_``; ``raw`` needs a montage.
@@ -32,7 +38,13 @@ def check_blink_wiring(raw, events, renames=None, cap=None):
     }
 
 
-def plot_blink_wiring(raw, events, renames=None, cap=None, show=True):
+def plot_blink_wiring(
+    raw: mne.io.BaseRaw,
+    events: np.ndarray,
+    renames: dict[str, dict[str, str]] | None = None,
+    cap: caps.Cap | str | None = None,
+    show: bool = True,
+) -> Figure:
     """Plot the simulated blink next to the recorded blinks, as recorded and swapped."""
     fields = _fields(raw, events, renames, cap)
     template = _simulated(fields["as recorded"])

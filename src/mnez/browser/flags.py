@@ -7,7 +7,7 @@ FLAG_COLOURS = ("#ff7f0e", "#9467bd")
 _original = None
 
 
-def enable():
+def enable() -> None:
     """Switch the middle click on; a new "x?" gets its own colour, and hidden labels stay hidden."""
     global _original
     if _original is not None:
@@ -28,7 +28,7 @@ def enable():
     _original = original
 
 
-def disable():
+def disable() -> None:
     """Switch the middle click back to how mne-qt-browser does it."""
     global _original
     if _original is None:
@@ -39,7 +39,7 @@ def disable():
     _original = None
 
 
-def is_enabled():
+def is_enabled() -> bool:
     return _original is not None
 
 

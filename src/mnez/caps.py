@@ -591,7 +591,9 @@ class Cap(enum.Enum):
     TWIST_32_REF = "TWIST-32_REF"
 
 
-def read_bvef(cap, head_size=0.095):
+def read_bvef(
+    cap: Cap | str | Path, head_size: float = 0.095
+) -> mne.channels.DigMontage:
     """The montage of a cap: a :class:`Cap`, e.g., ``Cap.CAC_64``, or your own .bvef file.
 
     The reference electrode is called "REF" in these files; where it sits at FCz it is renamed
@@ -603,7 +605,7 @@ def read_bvef(cap, head_size=0.095):
     return montage
 
 
-def fetch(cap):
+def fetch(cap: Cap) -> Path:
     """The path of the cap's .bvef file, downloaded first if needed."""
     slug, member = FILES[Cap(cap).value]
     unzipped = pooch.retrieve(
@@ -612,37 +614,39 @@ def fetch(cap):
         fname=f"{slug}.zip",
         path=pooch.os_cache("mnez") / "caps",
         processor=pooch.Unzip(members=[member]),
-        downloader=pooch.HTTPDownloader(
+        # pooch's hint expects its Downloader protocol, which HTTPDownloader fulfils
+        downloader=pooch.HTTPDownloader(  # pyrefly: ignore[bad-argument-type]
             headers={"User-Agent": "mnez"}, progressbar=False
         ),
     )
     return Path(unzipped[0])
 
 
-def get_sets(cap, size=32):
+def get_sets(cap: Cap | str | Path, size: int = 32) -> dict[str, list[str | None]]:
     """The electrode sets of a cap, e.g., ``get_sets(Cap.CAC_64)`` gives
     ``{"channels 1-32": ["Fp1", "Fp2", ...], "channels 33-64": ["AF7", "AF3", ...]}``.
 
     A set is ``size`` hardware channels in a row (one amplifier or splitter box), in plug order.
     An unused socket is None, so the k-th entries of two sets always belong to the same socket.
     """
-    sets = {}
+    sets: dict[str, list[str | None]] = {}
     for name, number in sorted(
         _hardware_numbers(cap).items(), key=lambda item: item[1]
     ):
         first = (number - 1) // size * size
-        sets.setdefault(f"channels {first + 1}-{first + size}", [None] * size)[
-            number - 1 - first
-        ] = name
+        key = f"channels {first + 1}-{first + size}"
+        if key not in sets:
+            sets[key] = [None] * size
+        sets[key][number - 1 - first] = name
     return sets
 
 
 def _hardware_numbers(cap):
     """Each electrode's hardware channel number, for the electrodes that have one."""
     return {
-        _name(e): int(e.findtext("Number"))
+        _name(e): int(number)
         for e in _electrodes(cap)
-        if e.findtext("Number")
+        if (number := e.findtext("Number"))
     }
 
 
@@ -651,7 +655,7 @@ def _path(cap):
 
 
 def _electrodes(cap):
-    return list(ElementTree.parse(_path(cap)).getroot().iter("Electrode"))
+    return list(ElementTree.parse(_path(cap)).iter("Electrode"))
 
 
 def _name(electrode):

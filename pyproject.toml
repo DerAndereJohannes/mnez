@@ -60,3 +60,4 @@ filterwarnings = [
 
 [tool.pyrefly]
 project-includes = ["src"]
+project-excludes = ["src/mnez/browser"]

@@ -1,10 +1,13 @@
 """The physiological channels on top of the MNE Qt browser, each scaled to its own signal."""
 
+from collections.abc import Sequence
+from typing import Any
+
 import mne
 import numpy as np
 
 
-def browse(raw, first=(), **kwargs):
+def browse(raw: mne.io.BaseRaw, first: Sequence[str | None] = (), **kwargs: Any) -> Any:
     """Plot ``raw`` in the Qt browser with the non-EEG channels on top (``first`` leading), each
     scaled to its own signal. Other options go to ``raw.plot``.
     """

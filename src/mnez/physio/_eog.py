@@ -238,7 +238,8 @@ def ica_weights(raw, kinds=("veog", "heog"), n_components=15):
     unmix = (
         ica.unmixing_matrix_
         @ ica.pca_components_[: ica.n_components_]
-        / ica.pre_whitener_[:, 0]
+        # MNE leaves pre_whitener_ untyped; it is an array once the ICA is fitted
+        / ica.pre_whitener_[:, 0]  # pyrefly: ignore[bad-index]
     )
     data = front.get_data()
     slow = lambda y: mne.filter.filter_data(

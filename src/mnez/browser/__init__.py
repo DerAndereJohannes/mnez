@@ -17,13 +17,13 @@ from ._layout import browse
 FEATURES = (flags, drag)
 
 
-def enable():
+def enable() -> None:
     """Switch on every feature."""
     for feature in FEATURES:
         feature.enable()
 
 
-def disable():
+def disable() -> None:
     """Switch off every feature."""
     for feature in FEATURES:
         feature.disable()
